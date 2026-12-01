@@ -17,9 +17,15 @@ import { BIQActorType } from '../../canvas.js';
 import { BIQFileSchema, BIQJsonSchema, BIQJsonSchemaType, McpAuthDataSchema } from '../../schemas/index.js';
 import { AiModelRefSchema, AiAgentModels, AiAgentModelsByProvider, AI_AGENT_THINKING_LEVELS, AiAgentThinkingLevelSchema, buildAiModelSuggestionUiOptions, parseAiModelRef } from '../../ai/index.js';
 import { DeprecatedAiAgentStatusPortResultSchema } from './deprecatedAiAgent.js';
+import { buildOptionsFilesJsonSchema, findOptionsFilePathIssues, MAX_OPTIONS_FILES, OptionsFileSchema } from '../optionsFiles.js';
 
 /** The ai agent done source port id */
 export const AI_AGENT_DONE_SOURCE_PORT_ID = 'SPRTdone000';
+
+/** Where the agent sees `options.files`: a read-only mount beside the session workspace, one file
+ * per entry at `/mnt/files/<path>`. The runtime materialises the files on every run; they are never
+ * part of the workspace checkpoint. */
+export const AI_AGENT_FILES_MOUNT_PATH = '/mnt/files';
 
 /** The opt-in Code Execution tool's model-facing name. Anthropic tool names must match
  * ^[a-zA-Z0-9_-]{1,64}$ (no spaces), so the wire-level name is `code_execution`; human-facing
@@ -160,6 +166,8 @@ export const AiAgentActorOptionsSchema = z.object({
     .describe('Session ID to continue or create a session with custom ID (maximum 64 characters). Auto-generated if empty.'),
   volumeZipFile: BIQFileSchema.nullish()
     .describe('A zip file extracted into the session workspace when the session is created. Each later run that reuses the session with a zip extracts it again over the restored workspace: files at the paths it names are reset to the zip\'s version, other files are kept'),
+  files: z.array(OptionsFileSchema).max(MAX_OPTIONS_FILES, `files may contain at most ${MAX_OPTIONS_FILES} entries`).nullish()
+    .describe(`Files made available to the agent read-only under ${AI_AGENT_FILES_MOUNT_PATH}/<path>. Each entry's content is inline text or a file (\${{ assets["<key>"] }}, or a file from an upstream actor). They are not part of the session workspace: never checkpointed, refreshed on every run, and the agent cannot change them. Use the volume zip to seed files the agent should edit.`),
   workingDirectory: z.string().nullish()
     .describe('Working directory for the agent, relative to the session workspace'),
   timeoutInMinutes: z.number().int().positive().nullish()
@@ -171,7 +179,7 @@ export const AiAgentActorOptionsSchema = z.object({
   disallowedTools: z.array(z.string()).nullish()
     .describe('Built-in tools the agent may NOT use (read/write/edit/bash/grep/find/ls). Does not affect the Code Execution tool, which is controlled only by enableCodeExecution.'),
   enableCodeExecution: z.boolean().nullish().default(false)
-    .describe('Let the agent execute code: it writes a TypeScript/JavaScript file into its workspace and runs it with Deno, sandboxed with the same filesystem and network permissions as its other tools. Only dependencies already cached in the runtime image resolve — nothing can be downloaded or installed. This is the only switch for the tool; the allowed/disallowed tool lists do not affect it. Defaults to false.'),
+    .describe('Let the agent execute code: it writes a TypeScript/JavaScript file into its workspace and runs it, sandboxed with the same filesystem and network permissions as its other tools. Scripts use Web APIs and node: modules; third-party packages cannot be imported, downloaded or installed. This is the only switch for the tool; the allowed/disallowed tool lists do not affect it. Defaults to false.'),
   allowNet: z.boolean().nullish().default(false)
     .describe('Allow outbound network access from the agent\'s tool runtime (Code Execution scripts and the in-process bash interpreter). Defaults to false.'),
   allowNetList: z.array(z.string()).nullish()
@@ -213,6 +221,15 @@ export const AiAgentActorOptionsSchema = z.object({
       code: 'custom',
       path: ['mcpServers'],
       message: `Duplicate MCP server name "${duplicateMcpName}" — names must be unique`,
+    });
+  }
+  // Each file becomes `${AI_AGENT_FILES_MOUNT_PATH}/<path>` on the host, so a path must stay inside
+  // the mount and two entries cannot claim the same file.
+  for (const issue of findOptionsFilePathIssues(data.files ?? [])) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['files', issue.index, 'path'],
+      message: issue.message,
     });
   }
   // Reserved env names: the segment host owns HOME/PATH (pi session + tool layout); the bash spawn
@@ -314,6 +331,14 @@ export const AiAgentActorOptionsJsonSchema: BIQJsonSchema = {
         }
       }
     },
+    // A fractional ui.order places this directly beneath the volume zip (4) without renumbering every
+    // control that follows; the form sorts on the number alone.
+    files: buildOptionsFilesJsonSchema({
+      title: 'Files',
+      description: `Files the agent can read but not change, under ${AI_AGENT_FILES_MOUNT_PATH}/<path>. They are not part of the session workspace: never checkpointed and refreshed on every run. Use the volume zip file to seed files the agent should edit.`,
+      pathDescription: `Path relative to ${AI_AGENT_FILES_MOUNT_PATH}, e.g. docs/style-guide.md is read at ${AI_AGENT_FILES_MOUNT_PATH}/docs/style-guide.md.`,
+      contentDescription: 'Reference an uploaded asset with ${{ assets["<key>"] }} or a file from an upstream actor, or provide inline text.',
+    }, 4.5),
     workingDirectory: {
       type: BIQJsonSchemaType.String,
       description: 'Working directory for the agent, relative to the session workspace',
@@ -601,7 +626,7 @@ export const AiAgentActorOptionsJsonSchema: BIQJsonSchema = {
     },
     enableCodeExecution: {
       type: BIQJsonSchemaType.Boolean,
-      description: 'Let the agent execute code: it writes a TypeScript/JavaScript file into its workspace and runs it with Deno, sandboxed with the same filesystem and network permissions as its other tools. Only dependencies already cached in the runtime image resolve — nothing can be downloaded or installed.',
+      description: 'Let the agent execute code: it writes a TypeScript/JavaScript file into its workspace and runs it, sandboxed with the same filesystem and network permissions as its other tools. Scripts use Web APIs and node: modules; third-party packages cannot be imported, downloaded or installed.',
       title: 'Enable Code Execution',
       default: false,
       ui: {

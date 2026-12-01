@@ -17,8 +17,8 @@ Choose the AI actor here, then configure it from the references. Pair this skill
 | Tool *definitions* the model picks from, run by you | **AiActor** with `tools` | Returns `toolCalls`, executes nothing |
 | Multi-step research or orchestration, the model deciding what to call | **AiAgentActor** | Agent loop, BorgIQ actors as tools |
 | File or data work: unzip, transform, edit, re-zip | **AiAgentActor** | Built-in filesystem and bash |
-| Write TypeScript/JavaScript and run it | **AiAgentActor** with `enableCodeExecution: true` | `code_execution` runs it with Deno; `bash` cannot run programs |
-| Run Python or another language, install packages, use a real shell | **AgentHarnessActor** | Full machine; the AI Agent runs only Deno TS/JS, no installs |
+| Write TypeScript/JavaScript and run it | **AiAgentActor** with `enableCodeExecution: true` | `code_execution` runs it; `bash` cannot run programs |
+| Run Python or another language, install packages, use a real shell | **AgentHarnessActor** | Full machine; the AI Agent runs only TS/JS, no packages or installs |
 | Resume a workspace and conversation later | **AiAgentActor** (or AgentHarnessActor), stable `sessionId` | Checkpointed sessions |
 | A harness CLI's own features: Claude Code skills, slash commands, plugins; Codex, OpenCode, pi | **AgentHarnessActor** | Runs that CLI |
 | A remote MCP server, or an McpServerActor, as agent tools | **AiAgentActor** or **AgentHarnessActor** | `mcpServers`: `type: http` / `type: borgiq` |

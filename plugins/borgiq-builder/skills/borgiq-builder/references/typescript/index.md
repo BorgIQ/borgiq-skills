@@ -21,6 +21,7 @@ Exact option, result and shared types, one file per platform source module: `act
 | PythonActor | [actorSchemas/task/python.md](actorSchemas/task/python.md) + [actorSchemas/codeDir.md](actorSchemas/codeDir.md) |
 | UniversalTriggerActor and the `TriggerEvent` it receives | [actorSchemas/trigger/universalTrigger.md](actorSchemas/trigger/universalTrigger.md) + [actorSchemas/trigger/triggerConfig.md](actorSchemas/trigger/triggerConfig.md) + [schemas/trigger.md](schemas/trigger.md) |
 | Code-actor source files (`codeDir`): limits, entrypoints, reserved paths | [actorSchemas/codeDir.md](actorSchemas/codeDir.md) |
+| Option files (`options.files`) of the React app and the AI Agent: shape, path rules, limit | [actorSchemas/optionsFiles.md](actorSchemas/optionsFiles.md) |
 | HttpRequestActor options and result | [actorSchemas/task/httpRequest/index.md](actorSchemas/task/httpRequest/index.md) |
 | HTTP and connection auth (`auth: { type, values }`) | [schemas/connection.md](schemas/connection.md) + [connection.md](connection.md) |
 | RouterActor | [actorSchemas/task/router.md](actorSchemas/task/router.md) |

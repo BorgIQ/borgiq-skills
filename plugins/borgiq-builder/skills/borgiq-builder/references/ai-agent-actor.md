@@ -28,9 +28,10 @@ The agent loops: it receives the task prompt (and, on continuation, the prior se
 call, runs them against its private session workspace or as child flowrun jobs, and continues until the task is done.
 
 - **Filesystem + bash**: built-in `read`, `write`, `edit`, `bash`, `grep`, `find`, `ls` tools run against a private
-  session workspace. Seed it with `volumeZipFile`; receive it back as `outputZipFile` on the Done port.
+  session workspace. Seed it with `volumeZipFile`; receive it back as `outputZipFile` on the Done port. Hand it
+  reference material it should not change with `files`, mounted read-only at `/mnt/files`.
 - **Code execution (opt-in)**: with `enableCodeExecution`, a `code_execution` tool runs TypeScript/JavaScript the agent
-  writes in its workspace with Deno.
+  writes in its workspace.
 - **Tools**: BorgIQ actors wired via `aiAgentToolActorIds`, and MCP servers.
 - **Sessions**: re-invoking with the same `sessionId` restores the workspace and conversation from the last checkpoint.
 - **No wall-clock cap**: the run is split into serverless segments, each bounded by the runtime's timeout. At each
@@ -119,12 +120,13 @@ All options live under `configuration.options`.
 | `contextBudgetTokens` | integer (≥ 32000) | 200000 | How large the conversation may grow before it is compacted: compaction starts at 85% of this budget, capped at the model's context window. Raise it on a 1M-context model to keep more history at a higher input cost |
 | `sessionId` | string | auto-generated | Session ID to continue or create (max 64 characters). Same ID = continue the session |
 | `volumeZipFile` | BIQFile | — | Zip file extracted into the session workspace at session creation. Each later run that reuses the session with a zip extracts it again over the restored workspace: files at the paths it names are reset to the zip's version, other files are kept |
+| `files` | array of `{ path, content }` (max 50) | — | Files the agent can **read but not change**, mounted at `/mnt/files/<path>`. `content` is inline text or a file (`${{ assets["<key>"] }}`, or a BIQFile from an upstream actor). Not part of the workspace: never in the checkpoint or `outputZipFile`, and rebuilt from this list on every run. 100 MB in total. See [Giving the agent files](#giving-the-agent-files) |
 | `workingDirectory` | string | workspace root | Working directory for the agent, relative to the session workspace |
 | `timeoutInMinutes` | integer | 30 | Session timeout in minutes, measured across segments |
 | `maxLoopCount` | integer | unlimited | Maximum number of assistant turns |
 | `allowedTools` | string[] | all | Allow-list of the always-on built-in tools (`read`/`write`/`edit`/`bash`/`grep`/`find`/`ls`). Empty = all allowed. Does not affect the Code Execution tool |
 | `disallowedTools` | string[] | — | Deny-list of the same seven built-in tools. Does not affect the Code Execution tool |
-| `enableCodeExecution` | boolean | **false** | Give the agent the `code_execution` tool ("Code Execution" in the editor), so it can run TypeScript/JavaScript it writes in its workspace with Deno. The tool's only switch. See [Running code with the Code Execution tool](#running-code-with-the-code-execution-tool) |
+| `enableCodeExecution` | boolean | **false** | Give the agent the `code_execution` tool ("Code Execution" in the editor), so it can run TypeScript/JavaScript it writes in its workspace. The tool's only switch. See [Running code with the Code Execution tool](#running-code-with-the-code-execution-tool) |
 | `allowNet` | boolean | **false** | Allow outbound network access from the tool runtime. Applies to `bash` too — with it off, `bash` has no `curl` at all |
 | `allowNetList` | string[] | — | Only these hosts/CIDRs allowed for tool-runtime egress (system endpoints always included). Takes effect only with `allowNet: true`. Mutually exclusive with `denyNetList` |
 | `denyNetList` | string[] | — | Block these hosts/CIDRs for tool-runtime egress (system endpoints cannot be denied). Mutually exclusive with `allowNetList` |
@@ -150,7 +152,7 @@ session workspace, plus `code_execution` when `enableCodeExecution` is set:
 | `read` / `write` / `edit` | Read, create, and surgically edit files in the workspace |
 | `bash` | Run shell commands — an **in-process bash interpreter**, not a real shell (below) |
 | `grep` / `find` / `ls` | Search and explore the workspace |
-| `code_execution` | Run a TypeScript/JavaScript file from the workspace with Deno. **Only present when `enableCodeExecution: true`**; the allow/deny lists do not apply to it |
+| `code_execution` | Run a TypeScript/JavaScript file from the workspace. **Only present when `enableCodeExecution: true`**; the allow/deny lists do not apply to it |
 
 - These names are **reserved** — a wired BorgIQ tool actor may not use them as its `msgVar`. `code_execution` is
   reserved only while `enableCodeExecution: true`. `deno` is **not** reserved, so a DenoActor wired as a tool under its
@@ -170,6 +172,40 @@ package managers or PTY, and nothing can be installed; only the interpreter's ow
   that tells the agent to "run a Python script".
 - **`curl` is a built-in of the interpreter**, and its egress obeys `allowNet`/`allowNetList`/`denyNetList`. With
   `allowNet` off (the default) there is no network at all and `curl` reports "command not found".
+- **No links.** `ln` and `ln -s` fail; the agent copies a file instead. File modes are not kept either: `chmod`
+  succeeds and changes nothing, which is harmless since nothing is executed from disk.
+
+## Giving the Agent Files
+
+Two options, for two different jobs:
+
+| | `volumeZipFile` | `files` |
+|---|---|---|
+| Where the agent sees them | In its workspace | Under `/mnt/files/` |
+| Can the agent change them | Yes | **No**: writes, edits and deletes there fail |
+| In the checkpoint and `outputZipFile` | Yes | No |
+| On a later run of the same session | Extracted again over the workspace | Rebuilt from the list as it is then |
+| Shape | One zip | A list of `{ path, content }`, at most 50, 100 MB in total |
+
+Use `files` for inputs the agent consults (a brief, a contract, a data extract, a style guide) and the zip for a
+project it works in. The agent is told which files were provided and that the directory is read-only; to modify
+one, it copies it into the workspace first.
+
+```yaml
+configuration:
+  options: |
+    prompt: Summarise the contract in /mnt/files/contract/main.pdf using the house style in /mnt/files/style.md.
+    files:
+      - path: style.md
+        content: "Write in plain English. Lead with the obligations."     # inline text
+      - path: contract/main.pdf
+        content: ${{ assets["contract"] }}                                  # an uploaded asset
+      - path: data/rows.csv
+        content: ${{ inputs.exportFile }}                                   # a file from an upstream actor
+```
+
+`path` is relative (no leading `/`, no `..`), `/` separates folders, and two entries may not share a path. It is
+the same option shape as the React app's `files`.
 
 ## Running Code with the Code Execution Tool
 
@@ -182,15 +218,23 @@ path:
 
 - `path` is relative to the working directory and must stay inside the workspace; `args` is optional and arrives as
   `Deno.args`.
-- The tool returns stdout and stderr. Output over 50KB is truncated from the middle (the start and end are kept, so a
-  stack trace survives); a non-zero exit comes back as an error with the diagnostics, so the agent can fix the script.
-- **The file runs as a module.** Top-level code and top-level `await` run, but `import.meta.main` is **false**: a
+- The tool returns what the script printed. Output over 50KB is truncated from the middle (the start and end are
+  kept, so a stack trace survives); an uncaught error, or `Deno.exit` with a non-zero code, comes back as an error
+  with the output, so the agent can fix the script.
+- **The file runs as a module.** Top-level code and top-level `await` run, but `import.meta.main` is **not set**: a
   script shaped like a CLI (`if (import.meta.main) { main() }`) does nothing and reports success.
 - **Imports must stay inside the workspace.** An import that resolves outside it, even through a symlink, is refused
-  and the script does not run. Deno and Web built-ins (`fetch`, `crypto`, streams, `Deno.readTextFile`) and `node:`
-  modules work; treat `npm:`, `jsr:` and `https:` imports as unavailable, since nothing can be downloaded or installed.
-- **Same sandbox as the other tools:** the workspace and scratch directory only, the same network policy, your
-  `options.env`, and no spawning of programs. Enabling the tool does not widen what the agent can reach.
+  and the script does not run. Web APIs (`fetch`, `crypto`, `URL`, streams) and `node:` modules work. **Third-party
+  packages do not:** `npm:`, `jsr:`, `https:` and bare imports are refused, and nothing can be downloaded or
+  installed.
+- **File access is asynchronous only.** `await Deno.readTextFile(…)`, `Deno.writeTextFile`, `Deno.readFile`,
+  `Deno.writeFile`, `Deno.readDir`, `Deno.mkdir`, `Deno.remove`, `Deno.rename`, `Deno.stat`, and `node:fs/promises`
+  work. Synchronous calls (`Deno.readTextFileSync`, `fs.readFileSync`, …) throw with a message naming the
+  asynchronous one. Besides the file calls, the `Deno` namespace has `Deno.args`, `Deno.env`, `Deno.cwd()` and
+  `Deno.exit()`, and nothing else: scripts are not Deno programs.
+- **Same sandbox as the other tools:** the workspace and scratch directory, read access to `/mnt/files`, the same
+  network policy, your `options.env`, and no spawning of programs. Enabling the tool does not widen what the agent
+  can reach.
 - A run that would outlast the current segment is terminated and does **not** resume (unlike an interrupted actor or
   MCP tool call): the agent re-runs it after the boundary, so keep scripts restartable and check for partially written
   files. A per-call timeout also applies.
