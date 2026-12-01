@@ -20,16 +20,14 @@ import { z } from 'zod';
 import { BIQActorType } from '../../canvas.js';
 import { BIQJsonSchemaType } from '../../schemas/jsonSchema.js';
 import type { BIQJsonSchema } from '../../schemas/jsonSchema.js';
+import { BIQFileSchema } from '../../schemas/file.js';
 import { idSchema } from '../../schemas/idSchema.js';
 import { PermissionsPolicyDirective, PermissionsPolicyDirectiveZodSchema } from './permissionsPolicy.js';
 import { CodeDirSchema, CodeFileSchema, normalizeCodePath } from '../codeDir.js';
 import type { CodeDir, CodeFile } from '../codeDir.js';
-import { buildOptionsFilesJsonSchema, MAX_OPTIONS_FILES, OptionsFileSchema } from '../optionsFiles.js';
-import type { OptionsFile } from '../optionsFiles.js';
 
-/** Maximum number of interpolatable overlay files in `configuration.options.files` — the generic cap
- * from `../optionsFiles.ts`, re-exported under the name it has always had here. */
-export { MAX_OPTIONS_FILES };
+/** Maximum number of interpolatable overlay files in `configuration.options.files`. */
+export const MAX_OPTIONS_FILES = 50;
 /** Maximum number of endpoints declared on a ReactAppTriggerActor (Phase II). */
 export const MAX_REACT_APP_ENDPOINTS = 50;
 /** Maximum number of stream grants declared on a ReactAppTriggerActor. */
@@ -48,11 +46,15 @@ export const ReactAppCodeDirSchema = CodeDirSchema;
 export type ReactAppCodeDir = CodeDir;
 export const normalizeReactAppPath = normalizeCodePath;
 
-/** An interpolatable overlay file: inline text OR a BIQFile handle (typically `${{ assets.<key> }}`).
- * Back-compat alias over the generic options-file schema (`../optionsFiles.ts`). */
-export const ReactAppOptionsFileSchema = OptionsFileSchema;
+/** An interpolatable overlay file: inline text OR a BIQFile handle (typically `${{ assets.<key> }}`). */
+export const ReactAppOptionsFileSchema = z.object({
+  /** path relative to the project root; same path rules as codeDir */
+  path: z.string().min(1).max(255),
+  /** inline text OR a BIQFile handle (typically produced by `${{ assets.<key> }}`) */
+  content: z.union([z.string(), BIQFileSchema]),
+});
 
-export type ReactAppOptionsFile = OptionsFile;
+export type ReactAppOptionsFile = z.infer<typeof ReactAppOptionsFileSchema>;
 
 /**
  * A named endpoint bound to a webhook-capable trigger — a WebhookTriggerActor, or a
@@ -167,12 +169,32 @@ export const ReactAppTriggerActorOptionsJsonSchema: BIQJsonSchema = {
       description: 'The browser tab title shown on the app\'s own page, as written. The app\'s code can override it per page with useTitle() / setTitle() from @borgiq/actors. Leave blank for the default. Takes effect after the app is rebuilt.',
       ui: { options: { placeholder: 'e.g. Acme orders' } },
     },
-    files: buildOptionsFilesJsonSchema({
+    files: {
+      type: BIQJsonSchemaType.Array,
       title: 'Files',
       description: 'Asset-backed or templated files overlaid onto the project at build time (they win over the source tree on a path collision). Manage them here or via the file tree in the full-page editor.',
-      pathDescription: 'Project-relative path, e.g. src/assets/logo.png or src/assets/hero.jpg. Import it from your source (e.g. import logo from \'./assets/logo.png\'); avoid public/.',
-      contentDescription: 'Reference an uploaded asset with ${{ assets["<key>"] }} (injected at build), or provide inline text.',
-    }),
+      items: {
+        type: BIQJsonSchemaType.Object,
+        properties: {
+          path: {
+            type: BIQJsonSchemaType.String,
+            title: 'Path',
+            description: 'Project-relative path, e.g. src/assets/logo.png or src/assets/hero.jpg. Import it from your source (e.g. import logo from \'./assets/logo.png\'); avoid public/.',
+          },
+          content: {
+            type: BIQJsonSchemaType.String,
+            title: 'Content',
+            description: 'Reference an uploaded asset with ${{ assets["<key>"] }} (injected at build), or provide inline text.',
+            ui: {
+              options: {
+                placeholder: '${{ assets["my-asset"] }}',
+              },
+            },
+          },
+        },
+        required: ['path'],
+      },
+    },
     endpoints: {
       type: BIQJsonSchemaType.Array,
       title: 'Endpoints',
