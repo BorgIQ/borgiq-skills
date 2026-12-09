@@ -14,7 +14,10 @@ See also: [canvas](../../canvas.md), [schemas/file](../../schemas/file.md), [sch
 import { z } from 'zod';
 
 import { BIQActorType } from '../../canvas.js';
-import { BIQFileSchema, BIQJsonSchema, BIQJsonSchemaType, McpAuthDataSchema } from '../../schemas/index.js';
+import {
+  AGENT_SESSION_ID_MAX_LENGTH, AGENT_SESSION_ID_MESSAGE, AGENT_SESSION_ID_REGEX,
+  BIQFileSchema, BIQJsonSchema, BIQJsonSchemaType, McpAuthDataSchema,
+} from '../../schemas/index.js';
 import { AiModelRefSchema, AiAgentModels, AiAgentModelsByProvider, AI_AGENT_THINKING_LEVELS, AiAgentThinkingLevelSchema, buildAiModelSuggestionUiOptions, parseAiModelRef } from '../../ai/index.js';
 import { DeprecatedAiAgentStatusPortResultSchema } from './deprecatedAiAgent.js';
 
@@ -156,8 +159,11 @@ export const AiAgentActorOptionsSchema = z.object({
     .describe('Extra focus for the compaction summary, for example what must never be dropped ("keep the list of files changed and the customer\'s constraints").'),
   contextBudgetTokens: z.number().int().min(32000).nullish()
     .describe('How large the conversation may grow, in tokens, before it is compacted (at 85% of this budget, capped at the model\'s window). Defaults to 200000: Anthropic doubles input pricing beyond 200K tokens. Raise it on a 1M-context model to keep more history at higher cost.'),
-  sessionId: z.string().max(64).optional()
-    .describe('Session ID to continue or create a session with custom ID (maximum 64 characters). Auto-generated if empty.'),
+  sessionId: z.string().max(AGENT_SESSION_ID_MAX_LENGTH)
+    // A value still holding a template is checked once it has been filled in (the runtime signal).
+    .refine((value) => value.trim() === '' || value.includes('${{') || AGENT_SESSION_ID_REGEX.test(value), AGENT_SESSION_ID_MESSAGE)
+    .optional()
+    .describe('Session ID to continue or create a session with custom ID (maximum 64 characters; letters, digits and . _ - : @, starting with a letter or digit). Auto-generated if empty.'),
   volumeZipFile: BIQFileSchema.nullish()
     .describe('A zip file extracted into the session workspace when the session is created. Each later run that reuses the session with a zip extracts it again over the restored workspace: files at the paths it names are reset to the zip\'s version, other files are kept'),
   workingDirectory: z.string().nullish()
