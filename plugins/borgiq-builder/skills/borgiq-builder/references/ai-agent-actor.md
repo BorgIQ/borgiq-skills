@@ -292,6 +292,11 @@ The agent runs on the workspace's serverless runtime (or a per-actor runtime ove
 - **Bash side effects are at-least-once.** If a segment dies before its checkpoint, the session retries from the
   previous checkpoint and re-runs any bash executed since then. The workspace stays consistent (it always restores from
   the checkpoint), but **external** side effects from bash (API calls, emails) may repeat — make them idempotent.
+- **A built-in tool call cut off by a segment boundary does not resume.** A `bash` command (or any other built-in
+  call) still running when the segment's time runs out is stopped; what it had already written stays in the workspace
+  and is checkpointed. The agent is told the call was interrupted and decides whether to run it again, so write
+  long commands to be safe to re-run (check before appending, moving or deleting). Actor and MCP tool calls are
+  different: they keep running and the next segment collects their result.
 - **No background processes.** Daemons and dev servers started by bash do not survive a segment boundary; long-running
   listeners belong on the harness tier.
 - **No stdio MCP servers**, no programs from `bash`, no PTY or interactive programs (see [Built-in Tools](#built-in-tools)).
