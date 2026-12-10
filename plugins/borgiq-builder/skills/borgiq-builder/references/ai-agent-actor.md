@@ -198,6 +198,12 @@ path:
   work. Synchronous calls (`Deno.readTextFileSync`, `fs.readFileSync`, …) throw with a message naming the
   asynchronous one. Besides the file calls, the `Deno` namespace has `Deno.args`, `Deno.env`, `Deno.cwd()` and
   `Deno.exit()`, and nothing else: scripts are not Deno programs.
+- **Await what you start.** Work still pending when the top-level code ends (a file call or `fetch` without
+  `await`) gets at most 10 seconds to finish; the result then carries a note naming the un-awaited file calls.
+- **Write options are honoured or refused, never ignored.** `flag: 'wx'`, `append`, `create` and `createNew` behave
+  as on a filesystem (`wx` and `createNew` fail if the file exists). An option that cannot be honoured throws.
+- **Output is capped.** Console output over the limit is cut from the middle; a script that keeps printing far past
+  it is stopped. Write bulk output to a file.
 - **Same sandbox as the other tools:** the workspace and scratch directory, the same
   network policy, your `options.env`, and no spawning of programs. Enabling the tool does not widen what the agent
   can reach.
@@ -297,6 +303,11 @@ The agent runs on the workspace's serverless runtime (or a per-actor runtime ove
   and is checkpointed. The agent is told the call was interrupted and decides whether to run it again, so write
   long commands to be safe to re-run (check before appending, moving or deleting). Actor and MCP tool calls are
   different: they keep running and the next segment collects their result.
+- **One file over 10 MB cannot be read by a `bash` command.** `cat`, `wc`, `grep` and the rest fail with `EFBIG` on
+  such a file. The `read` tool with `offset` and `limit` still reads it; otherwise have the agent split it.
+- **A tool process that runs out of memory is restarted.** The call that was running fails with a message saying
+  so, shell state from earlier commands is gone, and files on disk are intact. After two restarts in one segment
+  the run ends with an error.
 - **No background processes.** Daemons and dev servers started by bash do not survive a segment boundary; long-running
   listeners belong on the harness tier.
 - **No stdio MCP servers**, no programs from `bash`, no PTY or interactive programs (see [Built-in Tools](#built-in-tools)).
