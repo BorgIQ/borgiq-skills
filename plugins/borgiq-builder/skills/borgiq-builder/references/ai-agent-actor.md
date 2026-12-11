@@ -30,7 +30,7 @@ call, runs them against its private session workspace or as child flowrun jobs, 
 - **Filesystem + bash**: built-in `read`, `write`, `edit`, `bash`, `grep`, `find`, `ls` tools run against a private
   session workspace. Seed it with `volumeZipFile`; receive it back as `outputZipFile` on the Done port.
 - **Code execution (opt-in)**: with `enableCodeExecution`, a `code_execution` tool runs TypeScript/JavaScript the agent
-  writes in its workspace with Deno.
+  writes in its workspace.
 - **Tools**: BorgIQ actors wired via `aiAgentToolActorIds`, and MCP servers.
 - **Sessions**: re-invoking with the same `sessionId` restores the workspace and conversation from the last checkpoint.
 - **No wall-clock cap**: the run is split into serverless segments, each bounded by the runtime's timeout. At each
@@ -117,14 +117,14 @@ All options live under `configuration.options`.
 | `autoCompaction` | boolean | true | Summarise the conversation when it grows past the context budget, so a long session keeps running. `false` leaves only the emergency compaction after a context-overflow error. Each compaction emits an `ai-agent-notification` on the Status port |
 | `compactionInstructions` | string | — | Extra focus for the compaction summary, e.g. what must never be dropped (`keep the list of files changed`) |
 | `contextBudgetTokens` | integer (≥ 32000) | 200000 | How large the conversation may grow before it is compacted: compaction starts at 85% of this budget, capped at the model's context window. Raise it on a 1M-context model to keep more history at a higher input cost |
-| `sessionId` | string | auto-generated | Session ID to continue or create (max 64 characters). Same ID = continue the session |
+| `sessionId` | string | auto-generated | Session ID to continue or create. Max 64 characters: letters, digits and `.` `_` `-` `:` `@`, starting with a letter or digit. Same ID = continue the session |
 | `volumeZipFile` | BIQFile | — | Zip file extracted into the session workspace at session creation. Each later run that reuses the session with a zip extracts it again over the restored workspace: files at the paths it names are reset to the zip's version, other files are kept |
 | `workingDirectory` | string | workspace root | Working directory for the agent, relative to the session workspace |
 | `timeoutInMinutes` | integer | 30 | Session timeout in minutes, measured across segments |
 | `maxLoopCount` | integer | unlimited | Maximum number of assistant turns |
 | `allowedTools` | string[] | all | Allow-list of the always-on built-in tools (`read`/`write`/`edit`/`bash`/`grep`/`find`/`ls`). Empty = all allowed. Does not affect the Code Execution tool |
 | `disallowedTools` | string[] | — | Deny-list of the same seven built-in tools. Does not affect the Code Execution tool |
-| `enableCodeExecution` | boolean | **false** | Give the agent the `code_execution` tool ("Code Execution" in the editor), so it can run TypeScript/JavaScript it writes in its workspace with Deno. The tool's only switch. See [Running code with the Code Execution tool](#running-code-with-the-code-execution-tool) |
+| `enableCodeExecution` | boolean | **false** | Give the agent the `code_execution` tool ("Code Execution" in the editor), so it can run TypeScript/JavaScript it writes in its workspace. The tool's only switch. See [Running code with the Code Execution tool](#running-code-with-the-code-execution-tool) |
 | `allowNet` | boolean | **false** | Allow outbound network access from the tool runtime. Applies to `bash` too — with it off, `bash` has no `curl` at all |
 | `allowNetList` | string[] | — | Only these hosts/CIDRs allowed for tool-runtime egress (system endpoints always included). Takes effect only with `allowNet: true`. Mutually exclusive with `denyNetList` |
 | `denyNetList` | string[] | — | Block these hosts/CIDRs for tool-runtime egress (system endpoints cannot be denied). Mutually exclusive with `allowNetList` |
@@ -150,7 +150,7 @@ session workspace, plus `code_execution` when `enableCodeExecution` is set:
 | `read` / `write` / `edit` | Read, create, and surgically edit files in the workspace |
 | `bash` | Run shell commands — an **in-process bash interpreter**, not a real shell (below) |
 | `grep` / `find` / `ls` | Search and explore the workspace |
-| `code_execution` | Run a TypeScript/JavaScript file from the workspace with Deno. **Only present when `enableCodeExecution: true`**; the allow/deny lists do not apply to it |
+| `code_execution` | Run a TypeScript/JavaScript file from the workspace. **Only present when `enableCodeExecution: true`**; the allow/deny lists do not apply to it |
 
 - These names are **reserved** — a wired BorgIQ tool actor may not use them as its `msgVar`. `code_execution` is
   reserved only while `enableCodeExecution: true`. `deno` is **not** reserved, so a DenoActor wired as a tool under its
@@ -170,6 +170,8 @@ package managers or PTY, and nothing can be installed; only the interpreter's ow
   that tells the agent to "run a Python script".
 - **`curl` is a built-in of the interpreter**, and its egress obeys `allowNet`/`allowNetList`/`denyNetList`. With
   `allowNet` off (the default) there is no network at all and `curl` reports "command not found".
+- **No links.** `ln` and `ln -s` fail; the agent copies a file instead. File modes are not kept either: `chmod`
+  succeeds and changes nothing, which is harmless since nothing is executed from disk.
 
 ## Running Code with the Code Execution Tool
 
@@ -182,15 +184,29 @@ path:
 
 - `path` is relative to the working directory and must stay inside the workspace; `args` is optional and arrives as
   `Deno.args`.
-- The tool returns stdout and stderr. Output over 50KB is truncated from the middle (the start and end are kept, so a
-  stack trace survives); a non-zero exit comes back as an error with the diagnostics, so the agent can fix the script.
-- **The file runs as a module.** Top-level code and top-level `await` run, but `import.meta.main` is **false**: a
+- The tool returns what the script printed. Output over 50KB is truncated from the middle (the start and end are
+  kept, so a stack trace survives); an uncaught error, or `Deno.exit` with a non-zero code, comes back as an error
+  with the output, so the agent can fix the script.
+- **The file runs as a module.** Top-level code and top-level `await` run, but `import.meta.main` is **not set**: a
   script shaped like a CLI (`if (import.meta.main) { main() }`) does nothing and reports success.
 - **Imports must stay inside the workspace.** An import that resolves outside it, even through a symlink, is refused
-  and the script does not run. Deno and Web built-ins (`fetch`, `crypto`, streams, `Deno.readTextFile`) and `node:`
-  modules work; treat `npm:`, `jsr:` and `https:` imports as unavailable, since nothing can be downloaded or installed.
-- **Same sandbox as the other tools:** the workspace and scratch directory only, the same network policy, your
-  `options.env`, and no spawning of programs. Enabling the tool does not widen what the agent can reach.
+  and the script does not run. Web APIs (`fetch`, `crypto`, `URL`, streams) and `node:` modules work. **Third-party
+  packages do not:** `npm:`, `jsr:`, `https:` and bare imports are refused, and nothing can be downloaded or
+  installed.
+- **File access is asynchronous only.** `await Deno.readTextFile(…)`, `Deno.writeTextFile`, `Deno.readFile`,
+  `Deno.writeFile`, `Deno.readDir`, `Deno.mkdir`, `Deno.remove`, `Deno.rename`, `Deno.stat`, and `node:fs/promises`
+  work. Synchronous calls (`Deno.readTextFileSync`, `fs.readFileSync`, …) throw with a message naming the
+  asynchronous one. Besides the file calls, the `Deno` namespace has `Deno.args`, `Deno.env`, `Deno.cwd()` and
+  `Deno.exit()`, and nothing else: scripts are not Deno programs.
+- **Await what you start.** Work still pending when the top-level code ends (a file call or `fetch` without
+  `await`) gets at most 10 seconds to finish; the result then carries a note naming the un-awaited file calls.
+- **Write options are honoured or refused, never ignored.** `flag: 'wx'`, `append`, `create` and `createNew` behave
+  as on a filesystem (`wx` and `createNew` fail if the file exists). An option that cannot be honoured throws.
+- **Output is capped.** Console output over the limit is cut from the middle; a script that keeps printing far past
+  it is stopped. Write bulk output to a file.
+- **Same sandbox as the other tools:** the workspace and scratch directory, the same
+  network policy, your `options.env`, and no spawning of programs. Enabling the tool does not widen what the agent
+  can reach.
 - A run that would outlast the current segment is terminated and does **not** resume (unlike an interrupted actor or
   MCP tool call): the agent re-runs it after the boundary, so keep scripts restartable and check for partially written
   files. A per-call timeout also applies.
@@ -252,7 +268,7 @@ is empty. With `thinkingLevel: off`, or on a model that does not think, no loop 
 
 ## Sessions and Continuation
 
-- **Starting**: leave `sessionId` empty to auto-generate one (returned on the done port), or set a custom ID (max 64 chars). Leave it blank for one-shot runs.
+- **Starting**: leave `sessionId` empty to auto-generate one (returned on the done port), or set a custom ID (max 64 chars; letters, digits and `.` `_` `-` `:` `@`, starting with a letter or digit). Any other character, a `/` or a space for example, fails the run with "Invalid session ID": when the ID comes from data (`${{ inputs.threadId }}`), replace such characters first. Leave it blank for one-shot runs.
 - **Continuing**: re-invoke the actor with the same `sessionId` — the workspace and full conversation state restore from the last checkpoint and the agent picks up where it left off. Works within a flow (loop back into the agent) and across flowruns. To continue in a later flowrun, persist the returned `sessionId` (e.g. in a Collection).
 - **Session TTL**: 7 days, sliding — every session activity refreshes it. After the TTL lapses, the same `sessionId` starts a **clean fresh session** (deterministic; never a partial state).
 - **Seeding and resetting files**: `volumeZipFile` is extracted into the workspace at session creation, and again by **every later run that reuses the session with a zip**. That includes a loop back into the agent within one flow, since each message into the actor is a new run. The workspace is restored from the last checkpoint, then the zip is extracted over it. Files at the paths the zip names are reset to the zip's version, even where the zip has a file and the workspace a folder of the same name, or the reverse. Files only in the old workspace are kept. Sending a zip is therefore a deliberate reset of those files: use it to hand a continuing session updated inputs. To keep the agent's edits, send the zip only on the first run, for example by wiring it to an input that is empty on later loops. Within one run the zip is applied once, so the agent's edits across its own long-running segments are kept. A zip that cannot be downloaded or extracted fails the run, with a message naming the zip, and leaves the session's previous workspace as it was.
@@ -282,6 +298,16 @@ The agent runs on the workspace's serverless runtime (or a per-actor runtime ove
 - **Bash side effects are at-least-once.** If a segment dies before its checkpoint, the session retries from the
   previous checkpoint and re-runs any bash executed since then. The workspace stays consistent (it always restores from
   the checkpoint), but **external** side effects from bash (API calls, emails) may repeat — make them idempotent.
+- **A built-in tool call cut off by a segment boundary does not resume.** A `bash` command (or any other built-in
+  call) still running when the segment's time runs out is stopped; what it had already written stays in the workspace
+  and is checkpointed. The agent is told the call was interrupted and decides whether to run it again, so write
+  long commands to be safe to re-run (check before appending, moving or deleting). Actor and MCP tool calls are
+  different: they keep running and the next segment collects their result.
+- **One file over 10 MB cannot be read by a `bash` command.** `cat`, `wc`, `grep` and the rest fail with `EFBIG` on
+  such a file. The `read` tool with `offset` and `limit` still reads it; otherwise have the agent split it.
+- **A tool process that runs out of memory is restarted.** The call that was running fails with a message saying
+  so, shell state from earlier commands is gone, and files on disk are intact. After two restarts in one segment
+  the run ends with an error.
 - **No background processes.** Daemons and dev servers started by bash do not survive a segment boundary; long-running
   listeners belong on the harness tier.
 - **No stdio MCP servers**, no programs from `bash`, no PTY or interactive programs (see [Built-in Tools](#built-in-tools)).
